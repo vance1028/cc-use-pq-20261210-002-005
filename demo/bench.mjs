@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cli, compile, populate, sample } from '../fixtures/bench-fixture.mjs';
+import { cli, compile, handoverPlan, populate, sample } from '../fixtures/bench-fixture.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'lockscope-'));
 try {
@@ -53,6 +53,50 @@ try {
       evidence: { pc: where.record.image.pc, symbol: where.record.image.name, anchors: where.record.anchors }
     }));
   }
+
+  // 换接场景：同一周期内水位传感器从旧设备切到新设备。旧设备的满量程读数
+  // 整数上与目标水位接近，但落在它的失效范围，不能据此给出稳定水位结论。
+  const handoverCapture = sample(stable, 'handover').packet;
+  const handoverFiles = [
+    join(directory, 'handover-plan.json'),
+    join(directory, 'handover-a.ltx'),
+    join(directory, 'handover-b.ltx')
+  ];
+  writeFileSync(handoverFiles[0], JSON.stringify(handoverPlan));
+  writeFileSync(handoverFiles[1], handoverCapture);
+  writeFileSync(handoverFiles[2], handoverCapture);
+  const handoverOutput = join(directory, 'handover.lockproof');
+  const handoverProof = cli('compare', handoverFiles[0], handoverFiles[1], stable.file,
+    handoverFiles[2], stable.file, handoverOutput);
+  const handoverReport = handoverProof.decision.cycles;
+  assert.equal(handoverProof.decision.verdict, 'inconclusive');
+  assert.equal(handoverReport[0].verdict, 'inconclusive');
+  const handoverStage = handoverReport[0].comparison.find(part => part.stage === 'level-at-settle');
+  assert.equal(handoverStage.state, 'untrusted');
+  assert.equal(handoverStage.handover, true);
+  assert.deepEqual(handoverStage.baselineEvidence.reasons, ['saturated']);
+  // 没有换接的二线仍按原口径给出等价结论。
+  assert.equal(handoverReport[1].verdict, 'equivalent');
+  assert.equal(handoverProof.envelope.baseline.cycles[0].status, 'insufficient-evidence');
+  assert.equal(handoverProof.envelope.baseline.cycles[1].status, 'within-envelope');
+  const handoverVerify = cli('verify', handoverOutput, handoverProof.digest);
+  assert.equal(handoverVerify.decision.verdict, 'inconclusive');
+  const basis = cli('explain', handoverOutput, handoverProof.digest, 'baseline',
+    String(handoverStage.baselineEvidence.seq));
+  assert.equal(basis.levelBasis.chosen.trust.trusted, false);
+  assert.equal(basis.levelBasis.chosen.trust.device.rangeMm[1], 199);
+  assert.ok(basis.levelBasis.latestTrusted.trust.trusted);
+  console.log(JSON.stringify({
+    run: 'handover', digest: handoverVerify.digest,
+    verdict: handoverProof.decision.verdict,
+    switchedLane: { verdict: handoverReport[0].verdict, levelState: handoverStage.state,
+      reasons: handoverStage.baselineEvidence.reasons,
+      handovers: handoverProof.lanes[0].handovers.map(item => [item.fromDevice, item.toDevice]) },
+    steadyLane: { verdict: handoverReport[1].verdict,
+      envelope: handoverProof.envelope.baseline.cycles[1].status },
+    reviewerBasis: { device: basis.record.device, unitMm: basis.record.levelTrust.device.unitMm,
+      calibration: basis.record.levelTrust.calibration, verified: true }
+  }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

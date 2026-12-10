@@ -1,4 +1,5 @@
 import { array, check, decimal, integer, key, shape, sha256, stable } from '../contracts.mjs';
+import { deviceRegistry, parseDevices } from './devices.mjs';
 
 const stages = ['drive', 'settle', 'finish'];
 const required = [
@@ -52,7 +53,11 @@ export class TrialPlan {
   #feedback;
 
   constructor(input) {
-    shape(input, required, '比较计划');
+    check(input && typeof input === 'object' && !Array.isArray(input), 'schema', '比较计划 应为对象');
+    check(required.every(field => Object.hasOwn(input, field)), 'schema', '比较计划字段不匹配');
+    const allowed = new Set(required);
+    allowed.add('devices');
+    check(Object.keys(input).every(field => allowed.has(field)), 'schema', '比较计划字段不匹配');
     check(input.version === 1, 'schema', '计划版本未知');
     const campaign = key(input.campaign, '试验代号');
     this.tickHz = integer(input.tickHz, 1, 1_000_000_000, '计划时钟频率');
@@ -67,11 +72,14 @@ export class TrialPlan {
     check(new Set(keys).size === keys.length, 'schema', '一个线别和周期组合只可出现一次');
     const feedback = planFeedback(input.feedback);
     this.envelope = planEnvelope(input.envelope);
+    const devices = parseDevices(input.devices);
+    this.registry = deviceRegistry(devices);
     this.#feedback = new Map(stages.map(stage => [stage, new Set(feedback[stage])]));
     this.#snapshot = {
       version: 1, campaign, tickHz: this.tickHz, maxDriftPpm: this.maxDriftPpm,
       maxAnchorSpanNs: String(this.maxAnchorSpan), maxPhaseDeltaNs: String(this.maxPhaseDelta),
-      maxLevelDeltaMm: this.maxLevelDelta, cycles, feedback, envelope: { ...input.envelope }
+      maxLevelDeltaMm: this.maxLevelDelta, cycles, feedback, envelope: { ...input.envelope },
+      devices
     };
     this.digest = sha256(stable(this.#snapshot));
     Object.freeze(this);

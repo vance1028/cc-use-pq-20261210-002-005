@@ -27,6 +27,35 @@ export const plan = {
   }
 };
 
+// 换接计划：旧设备 1 满量程 200mm 且标定只覆盖周期前半段；
+// 新设备 2 量程更宽、单位精度 5mm，标定覆盖接通后的窗口。
+// 二线不换接，全部由设备 1 报告，沿用原口径。
+export const handoverPlan = {
+  ...plan,
+  campaign: 'indoor-canal-handover',
+  devices: [
+    {
+      device: 1,
+      name: 'legacy-full-scale-200',
+      minMm: 0,
+      maxMm: 199,
+      unitMm: 1,
+      calibration: [
+        { fromNs: '1000000000', toNs: '1030000000' },
+        { fromNs: '1035000000', toNs: '1075000000' }
+      ]
+    },
+    {
+      device: 2,
+      name: 'replacement-wide-range',
+      minMm: 0,
+      maxMm: 500,
+      unitMm: 5,
+      calibration: [{ fromNs: '1010000000', toNs: '1075000000' }]
+    }
+  ]
+};
+
 const bench = fileURLToPath(new URL('./bench.c', import.meta.url));
 const entry = fileURLToPath(new URL('../bin/lockscope.mjs', import.meta.url));
 
@@ -52,15 +81,21 @@ export function compile(directory, shift) {
 
 export function sample(build, mode = 'normal') {
   const observed = checked(build.file, [mode]);
+  const version = mode === 'handover' ? 2 : 1;
   const records = observed.trimEnd().split('\n').map(line => {
-    const [src, type, lane, cycle, tick, pc, argument, reference] = line.split(' ');
+    const columns = line.split(' ');
+    const [src, type, lane, cycle, tick, pc, argument, reference, device] = columns;
     return {
       source: src === '1' ? 'sensor' : 'firmware', type, lane: Number(lane),
       cycle: Number(cycle), tick: BigInt(tick), pc: BigInt(pc),
-      argument: Number(argument), reference: BigInt(reference)
+      argument: Number(argument), reference: BigInt(reference),
+      device: device === undefined ? 1 : Number(device)
     };
   });
-  return { observed, records, packet: encodeCapture(build.image.buildId, plan.tickHz, records) };
+  return {
+    version, observed, records,
+    packet: encodeCapture(build.image.buildId, plan.tickHz, records, version)
+  };
 }
 
 export function populate(directory, buildA, buildB, mode = 'normal') {

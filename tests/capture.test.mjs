@@ -71,7 +71,11 @@ test('大于 JS 准确整数上界的两个时钟仍可完整入账', () => {
   assert.equal(capture.records.length, 18);
   assert.ok(capture.records[0].tick > BigInt(Number.MAX_SAFE_INTEGER));
   assert.notEqual(capture.records[0].tick, capture.records[1].tick);
-  assert.deepEqual(capture.records.map(({ seq, ...info }) => info), fixture.records);
+  // 第一版采集没有设备字段：传感器样本归一到默认设备 1，台架程序记录设备编号为零。
+  const expected = fixture.records.map(({ device, ...info }) => ({
+    ...info, device: info.source === 'sensor' ? 1 : 0
+  }));
+  assert.deepEqual(capture.records.map(({ seq, ...info }) => info), expected);
   assert.ok(encodeCapture(capture.build, capture.rate, capture.records).equals(fixture.packet));
 });
 

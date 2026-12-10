@@ -10,6 +10,22 @@ function link(row) {
   return row ? { seq: row.seq, atNs: row.atNs, anchors: row.anchors, image: row.image } : null;
 }
 
+function levelLink(row) {
+  if (!row) return null;
+  return {
+    seq: row.seq,
+    atNs: row.atNs,
+    anchors: row.anchors,
+    image: row.image,
+    device: row.device,
+    readingMm: row.argument,
+    trusted: row.levelTrust.trusted,
+    reasons: row.levelTrust.reasons,
+    deviceInfo: row.levelTrust.device,
+    calibration: row.levelTrust.calibration
+  };
+}
+
 function latency(cycle, stage) {
   const item = at(cycle, cycle.stages[stage]);
   if (!item) return null;
@@ -39,16 +55,29 @@ function compareStage(plan, left, right, stage) {
 function compareSample(plan, left, right) {
   const a = at(left, left.sample);
   const b = at(right, right.sample);
-  const state = !a || !b ? (a === b ? 'not-observed' : 'diverged')
-    : difference(a.argument, b.argument) > plan.maxLevelDelta ? 'diverged' : 'matched';
-  return {
+  const base = {
     stage: 'level-at-settle',
-    state,
     baselineMm: a?.argument ?? null,
     candidateMm: b?.argument ?? null,
-    baselineEvidence: link(a),
-    candidateEvidence: link(b)
+    baselineEvidence: levelLink(a),
+    candidateEvidence: levelLink(b),
+    handover: Boolean(left.levelEvidence.handovers.length || right.levelEvidence.handovers.length),
+    precisionChanged: false
   };
+  if (!a || !b) {
+    return { ...base, state: a === b ? 'not-observed' : 'diverged' };
+  }
+  if (a.levelTrust.device && b.levelTrust.device) {
+    base.precisionChanged = a.levelTrust.device.unitMm !== b.levelTrust.device.unitMm;
+  }
+  // 任一侧的稳定读数落在饱和区、标定窗口外或来自无法证明的设备时，
+  // 整数读数相同也不能推出物理水位等价：该结论暂时不能确认。
+  if (!a.levelTrust.trusted || !b.levelTrust.trusted) {
+    return { ...base, state: 'untrusted' };
+  }
+  // 两台设备都在各自有效量程和有效标定内时，载荷即同一口径的物理水位（mm）。
+  const state = difference(a.argument, b.argument) > plan.maxLevelDelta ? 'diverged' : 'matched';
+  return { ...base, state };
 }
 
 export function compareCycle(plan, baseline, candidate) {
@@ -71,10 +100,14 @@ export function compareCycle(plan, baseline, candidate) {
       candidateEvidence: link(at(candidate, candidate.stages.finish))
     });
   }
+  const sampleStage = stages.find(row => row.stage === 'level-at-settle');
   const firstDifference = stages.find(row => row.state === 'diverged')?.stage ?? null;
+  const levelInconclusive = sampleStage?.state === 'untrusted';
   return {
-    ...result, verdict: firstDifference ? 'different' : 'equivalent',
-    firstDifference, comparison: stages, baselineIssues: [], candidateIssues: []
+    ...result,
+    verdict: levelInconclusive ? 'inconclusive' : firstDifference ? 'different' : 'equivalent',
+    firstDifference: levelInconclusive ? null : firstDifference,
+    comparison: stages, baselineIssues: [], candidateIssues: []
   };
 }
 

@@ -4,6 +4,7 @@ export const captureLimits = Object.freeze({ records: 75000, bytes: 40 + 40 * 75
 const headerSize = 40;
 const frameSize = 40;
 const magic = Buffer.from('LSC1');
+const supportedVersions = new Set([1, 2]);
 const sources = [null, 'sensor', 'firmware'];
 const types = [null, 'sync', 'request', 'level', 'drive', 'settle', 'finish', 'loss'];
 const bySource = new Map(sources.slice(1).map((name, i) => [name, i + 1]));
@@ -11,14 +12,32 @@ const byType = new Map(types.slice(1).map((name, i) => [name, i + 1]));
 const control = new Set(['drive', 'settle', 'finish']);
 const measurement = new Set(['request', 'level']);
 const max64 = (1n << 64n) - 1n;
+const cycleMask = 0xffffff;
 
 function wire(condition, message) {
   check(condition, 'invalid-capture', message);
 }
 
-function recordSemantics(record) {
-  const { type, source, lane, cycle, argument, pc, reference } = record;
+function unpackCycle(version, packed) {
+  if (version === 1) return { device: 0, cycle: packed };
+  return { device: packed >>> 24, cycle: packed & cycleMask };
+}
+
+function packCycle(version, device, cycle) {
+  if (version === 1) return cycle;
+  return ((integer(device, 0, 255, '设备编号') << 24) | integer(cycle, 0, cycleMask, '周期')) >>> 0;
+}
+
+function recordSemantics(version, record) {
+  const { type, source, lane, cycle, argument, pc, reference, device } = record;
   wire(type && source, '记录类型或采集源未知');
+  if (version === 2) {
+    if (source === 'sensor' && measurement.has(type)) {
+      wire(device >= 1 && device <= 255, '第二版采集的传感器业务样本须声明 1 至 255 的设备编号');
+    } else if (device !== 0) {
+      wire(false, '仅传感器业务样本可以携带设备编号');
+    }
+  }
   if (type === 'sync') {
     wire(lane === 0 && cycle === 0 && pc === 0n && argument === 0, '校时记录含有业务字段');
     return;
@@ -45,7 +64,8 @@ function recordSemantics(record) {
 export function decodeCapture(bytes) {
   wire(Buffer.isBuffer(bytes) && bytes.length >= headerSize && bytes.length <= captureLimits.bytes,
     '采集文件尺寸超出限制');
-  wire(bytes.subarray(0, 4).equals(magic) && bytes.readUInt16LE(4) === 1, '不支持的采集格式');
+  const version = bytes.readUInt16LE(4);
+  wire(bytes.subarray(0, 4).equals(magic) && supportedVersions.has(version), '不支持的采集格式');
   wire(bytes.readUInt16LE(6) === headerSize, '采集头尺寸无效');
   const count = bytes.readUInt32LE(32);
   const rate = bytes.readUInt32LE(28);
@@ -58,6 +78,7 @@ export function decodeCapture(bytes) {
   const previous = new Map();
   const records = [];
   for (let position = headerSize; position < bytes.length; position += frameSize) {
+    const { device, cycle } = unpackCycle(version, bytes.readUInt32LE(position + 24));
     const record = {
       seq: bytes.readUInt32LE(position),
       source: sources[bytes[position + 4]],
@@ -65,27 +86,30 @@ export function decodeCapture(bytes) {
       lane: bytes.readUInt16LE(position + 6),
       tick: bytes.readBigUInt64LE(position + 8),
       pc: bytes.readBigUInt64LE(position + 16),
-      cycle: bytes.readUInt32LE(position + 24),
+      cycle,
+      device: version === 1 && device === 0 && sources[bytes[position + 4]] === 'sensor'
+        ? 1 : device,
       argument: bytes.readInt32LE(position + 28),
       reference: bytes.readBigUInt64LE(position + 32)
     };
     wire(record.seq === records.length + 1, '采集序号中断，须使用丢失记录');
-    recordSemantics(record);
+    recordSemantics(version, record);
     const prior = previous.get(record.source);
     wire(prior === undefined || record.tick > prior, '同一采集源的时钟逆行或重复');
     previous.set(record.source, record.tick);
     records.push(record);
   }
-  return { build, rate, digest: sha256(bytes), records };
+  return { version, build, rate, digest: sha256(bytes), records };
 }
 
-export function encodeCapture(buildId, rate, records) {
+export function encodeCapture(buildId, rate, records, version = 1) {
   hex(buildId, 40, '构建身份');
   integer(rate, 1, 1_000_000_000, '时钟频率');
+  integer(version, 1, 2, '采集版本');
   wire(records.length > 0 && records.length <= captureLimits.records, '采集条数超出限制');
   const bytes = Buffer.alloc(headerSize + records.length * frameSize);
   magic.copy(bytes);
-  bytes.writeUInt16LE(1, 4);
+  bytes.writeUInt16LE(version, 4);
   bytes.writeUInt16LE(headerSize, 6);
   Buffer.from(buildId, 'hex').copy(bytes, 8);
   bytes.writeUInt32LE(rate, 28);
@@ -103,7 +127,7 @@ export function encodeCapture(buildId, rate, records) {
       wire(typeof value === 'bigint' && value >= 0n && value <= max64, '时钟或地址超出范围');
       bytes.writeBigUInt64LE(value, offset + field);
     }
-    bytes.writeUInt32LE(integer(row.cycle ?? 0, 0, 0xffffffff, '周期'), offset + 24);
+    bytes.writeUInt32LE(packCycle(version, row.device ?? 0, row.cycle ?? 0), offset + 24);
     bytes.writeInt32LE(integer(row.argument ?? 0, -0x80000000, 0x7fffffff, '参数'), offset + 28);
   }
   decodeCapture(bytes);

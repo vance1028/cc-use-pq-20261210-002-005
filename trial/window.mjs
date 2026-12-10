@@ -16,10 +16,11 @@ function compareTime(left, right) {
 }
 
 function traceRow(side, record, origin) {
-  return {
+  const row = {
     side,
     source: record.source,
     seq: record.seq,
+    device: record.device ?? 0,
     type: record.type,
     atNs: record.atNs,
     rawTick: record.rawTick,
@@ -29,6 +30,10 @@ function traceRow(side, record, origin) {
     attribution: record.image,
     reason: record.timingIssue ?? record.attributionIssue
   };
+  if (record.type === 'level') {
+    row.levelTrust = record.levelTrust;
+  }
+  return row;
 }
 
 function readSide(trial, side, lane, cycle, window) {

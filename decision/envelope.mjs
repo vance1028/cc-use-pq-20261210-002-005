@@ -7,7 +7,13 @@ function stageIndex(cycle) {
 }
 
 function point(row) {
-  return row ? { seq: row.seq, atNs: row.atNs, reading: row.argument, image: row.image } : null;
+  if (!row) return null;
+  const item = { seq: row.seq, atNs: row.atNs, reading: row.argument, image: row.image };
+  if (row.type === 'level') {
+    item.device = row.device;
+    item.trust = row.levelTrust;
+  }
+  return item;
 }
 
 function stageChecks(cycle, rules, events) {
@@ -35,12 +41,17 @@ function stageChecks(cycle, rules, events) {
 function modelSettle(spec, rules, events) {
   const at = events.get(spec.sample);
   if (!at?.atNs) return null;
+  const trust = at.levelTrust;
   const deviation = difference(at.argument, spec.setpointMm);
   return {
     targetMm: spec.setpointMm,
     deviationMm: deviation,
     limitMm: rules.settleError,
-    within: deviation <= rules.settleError,
+    // 饱和、标定缺口或设备无法证明的读数不能用于绝对验收：
+    // 不给出 within 布尔，结论归入证据不足而非合规或超限。
+    within: trust.trusted ? deviation <= rules.settleError : null,
+    trusted: trust.trusted,
+    trustReasons: trust.reasons,
     evidence: point(at)
   };
 }
@@ -76,11 +87,13 @@ function evaluate(cycle, rules) {
   const stages = stageChecks(cycle, rules, source);
   const settle = modelSettle(cycle, rules, source);
   const gaps = panelCoverage(cycle, rules);
-  const overLimit = stages.some(item => !item.within) || settle?.within === false;
+  const settleFailed = settle?.within === false;
+  const settleUnproven = settle !== null && settle.within === null;
+  const overLimit = stages.some(item => !item.within) || settleFailed;
   let status = 'within-envelope';
   if (overLimit) {
     status = 'outside-envelope';
-  } else if (gaps.length || cycle.state === 'cancelled' || !settle) {
+  } else if (gaps.length || settleUnproven || cycle.state === 'cancelled' || !settle) {
     status = 'insufficient-evidence';
   }
   return {

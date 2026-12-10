@@ -39,7 +39,7 @@ export function comparePair(input, baselineCapture, baselineImage, candidateCapt
     candidate,
     decision,
     envelope,
-    lanes: summarizeLanes(decision, envelope.baseline, envelope.candidate)
+    lanes: summarizeLanes(decision, baseline, candidate, envelope.baseline, envelope.candidate)
   };
 }
 
@@ -75,7 +75,7 @@ export function explain(report, name, seq) {
       }
     }
   }
-  return {
+  const result = {
     campaign: report.campaign,
     side: name,
     capture: side.capture,
@@ -83,4 +83,13 @@ export function explain(report, name, seq) {
     ...selected,
     decisionEvidence: mention
   };
+  if (selected.scope === 'cycle' && selected.record.type === 'level') {
+    const cycle = side.cycles.find(row => row.lane === selected.lane && row.cycle === selected.cycle);
+    result.levelBasis = {
+      chosen: cycle.levelEvidence.chosen,
+      latestTrusted: cycle.levelEvidence.latestTrusted,
+      handovers: cycle.levelEvidence.handovers
+    };
+  }
+  return result;
 }

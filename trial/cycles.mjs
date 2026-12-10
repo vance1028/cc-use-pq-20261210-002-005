@@ -14,9 +14,10 @@ function observedRecord(row, image, plan) {
   if (info?.state === 'resolved' && !plan.expected(row.type, info.name)) {
     attributionIssue = 'wrong-feedback-symbol';
   }
-  return {
+  const observed = {
     seq: row.seq,
     source: row.source,
+    device: row.device ?? 0,
     type: row.type,
     rawTick: String(row.tick),
     atNs: row.ns === null ? null : String(row.ns),
@@ -26,6 +27,10 @@ function observedRecord(row, image, plan) {
     timingIssue: row.timingIssue,
     attributionIssue
   };
+  if (row.type === 'level') {
+    observed.levelTrust = plan.registry.trust(row);
+  }
+  return observed;
 }
 
 function time(row) {
@@ -102,6 +107,50 @@ function levelAt(observations, before) {
   return latest;
 }
 
+// 换接以实际报告设备的变化为准。beforeSettle 只统计稳定阶段之前、可校时的
+// 水位样本，因为这些才是稳定水位结论可能引用的真实数据；全周期清单另外保留，
+// 用于在报告中标注本周期是否发生过换接，即使换接发生在稳定反馈之后。
+function handovers(levels, settle) {
+  const ordered = levels
+    .filter(row => row.atNs !== null)
+    .sort((a, b) => time(a) === time(b) ? a.seq - b.seq : (time(a) < time(b) ? -1 : 1));
+  const all = [];
+  const beforeSettle = [];
+  for (let index = 1; index < ordered.length; index += 1) {
+    if (ordered[index - 1].device !== ordered[index].device) {
+      const switchRecord = {
+        atNs: ordered[index].atNs,
+        fromDevice: ordered[index - 1].device,
+        toDevice: ordered[index].device,
+        firstSeq: ordered[index].seq
+      };
+      all.push(switchRecord);
+      if (settle?.atNs == null || time(ordered[index]) <= time(settle)) {
+        beforeSettle.push(switchRecord);
+      }
+    }
+  }
+  return { all, beforeSettle };
+}
+
+function levelEvidence(observations, settle, chosen) {
+  const levels = observations.filter(item => item.type === 'level');
+  const { all, beforeSettle } = handovers(levels, settle);
+  const timed = levels.filter(item => item.atNs !== null &&
+    (settle?.atNs == null || time(item) <= time(settle)));
+  const trusted = timed.filter(item => item.levelTrust.trusted);
+  const latestTrusted = trusted.at(-1) ?? null;
+  return {
+    chosen: chosen ? { seq: chosen.seq, device: chosen.device, readingMm: chosen.argument,
+      atNs: chosen.atNs, trust: chosen.levelTrust } : null,
+    latestTrusted: latestTrusted ? { seq: latestTrusted.seq, device: latestTrusted.device,
+      readingMm: latestTrusted.argument, atNs: latestTrusted.atNs,
+      trust: latestTrusted.levelTrust } : null,
+    handovers: all,
+    handoversBeforeSettle: beforeSettle
+  };
+}
+
 function validateLevels(context, observations, request, finish) {
   for (const row of observations.filter(item => item.type === 'level')) {
     if (row.atNs !== null && request?.atNs != null && finish?.atNs != null &&
@@ -147,6 +196,7 @@ function buildCycle(spec, trace, losses, overlap) {
       finish: finish?.seq ?? null
     },
     sample: level?.seq ?? null,
+    levelEvidence: levelEvidence(observations, settle, level),
     observations
   };
 }
